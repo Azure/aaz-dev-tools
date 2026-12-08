@@ -3,6 +3,10 @@
 Release History
 ===============
 
+4.7.4
+++++++
+* Bump vendored TypeSpec to typespec-azure 0.74 / compiler 1.18. (#584)
+
 4.7.3
 ++++++
 * Verify PyPI release workflow.
