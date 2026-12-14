@@ -36,12 +36,10 @@ class AzModuleManager:
         raise NotImplementedError()
 
     def has_module(self, mod_name):
-        mod_path = self.get_mod_path(mod_name)
-        if not os.path.isdir(mod_path):
+        mod_file = os.path.join(self.get_mod_path(mod_name), "setup.py")
+        if not os.path.exists(mod_file):
             return False
-        if os.path.exists(os.path.join(mod_path, "setup.py")):
-            return True
-        return os.path.exists(os.path.join(mod_path, "__init__.py"))
+        return True
 
     def find_module_cmd_registered(self, node):
         group_nodes = deque()
@@ -364,6 +362,10 @@ class AzMainManager(AzModuleManager):
 
     def get_mod_path(self, mod_name):
         return os.path.join(self.folder, self.pkg_name(mod_name))
+
+    def has_module(self, mod_name):
+        # azure-cli command modules are plain packages without their own setup.py
+        return os.path.exists(os.path.join(self.get_mod_path(mod_name), "__init__.py"))
 
     def get_aaz_path(self, mod_name):
         return os.path.join(self.get_mod_path(mod_name), 'aaz')

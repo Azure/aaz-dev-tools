@@ -7,14 +7,69 @@ from unittest.mock import patch
 
 from cli.api import _cmds
 from cli.controller.az_atomic_profile_builder import AzAtomicProfileBuilder
-from cli.controller.az_module_manager import AzModuleManager
+from cli.controller.az_module_manager import AzMainManager, AzModuleManager
+from cli.controller.az_operation_generator import AzHttpOperationGenerator
 from cli.controller.az_profile_generator import AzProfileGenerator
+from command.model.configuration import (
+    CMDClsSchemaBase, CMDHttpAction, CMDHttpOperation, CMDHttpRequest, CMDHttpRequestHeader, CMDHttpResponse,
+    CMDHttpResponseJsonBody, CMDResponseJson,
+)
+from swagger.controller.command_generator import SwaggerCommandGenerator
 from swagger.model.specs import SwaggerSpecs, TypeSpecResourceProvider
 from utils.config import Config
 from utils.plane import PlaneEnum
 
 
 class CodegenRegressionTest(TestCase):
+    def test_main_manager_detects_command_module_without_setup_py(self):
+        with TemporaryDirectory() as folder:
+            modules = Path(folder) / "src" / "azure-cli" / "azure" / "cli" / "command_modules"
+            (modules / "search").mkdir(parents=True)
+            (modules / "search" / "__init__.py").write_text("", encoding="utf-8")
+            (modules / "empty").mkdir()
+            with patch.object(Config, "CLI_PATH", folder):
+                manager = AzMainManager()
+            self.assertTrue(manager.has_module("search"))
+            self.assertFalse(manager.has_module("empty"))
+            self.assertFalse(manager.has_module("missing"))
+
+    def test_header_with_only_client_request_id_generates_no_args(self):
+        header = CMDHttpRequestHeader()
+        header.client_request_id = "x-ms-client-request-id"
+        header.params = []
+        self.assertEqual(header.generate_args(ref_args=[]), [])
+        header.params = None
+        self.assertEqual(header.generate_args(ref_args=[]), [])
+
+    def test_error_response_without_schema_is_ignored(self):
+        def response(status_codes, is_error=False, error_format=None):
+            resp = CMDHttpResponse()
+            resp.status_codes = status_codes
+            resp.is_error = is_error
+            if error_format:
+                schema = CMDClsSchemaBase()
+                schema._type = f"@{error_format}"
+                resp.body = CMDHttpResponseJsonBody()
+                resp.body.json = CMDResponseJson()
+                resp.body.json.schema = schema
+            return resp
+
+        op = CMDHttpOperation()
+        op.operation_id = "QueryKeys_Delete"
+        op.http = CMDHttpAction()
+        op.http.path = "/subscriptions/{subscriptionId}/deleteQueryKey/{key}"
+        op.http.request = CMDHttpRequest()
+        op.http.request.method = "delete"
+        op.http.responses = [
+            response([200, 204]),
+            response([404], is_error=True),
+            response(None, is_error=True, error_format="MgmtErrorFormat"),
+        ]
+
+        SwaggerCommandGenerator.format_http_operation(op, "$Instance")
+        self.assertEqual(len(op.http.responses), 3)
+        generator = AzHttpOperationGenerator("QueryKeysDelete", SimpleNamespace(), op, None)
+        self.assertEqual(generator.error_format, "MgmtErrorFormat")
     def test_patch_generation_preserves_files_missing_from_aaz(self):
         with TemporaryDirectory() as folder:
             group_folder = Path(folder) / "latest" / "test"
@@ -68,17 +123,18 @@ class CodegenRegressionTest(TestCase):
         empty_reader = SimpleNamespace(iter_commands=lambda: iter([]))
 
         cases = [
-            ("no providers", [], reader, False),
-            ("typespec only", [typespec], reader, False),
-            ("missing tag", [missing], reader, False),
-            ("partial selection", [good, missing], reader, False),
-            ("missing models", [good], None, False),
-            ("no commands", [good], empty_reader, False),
-            ("valid selection", [good], reader, True),
+            ("no providers", [], reader, False, False),
+            ("typespec only", [typespec], reader, False, False),
+            ("missing tag", [missing], reader, False, False),
+            ("partial selection", [good, missing], reader, False, False),
+            ("missing models", [good], None, False, False),
+            ("no commands", [good], empty_reader, False, False),
+            ("valid selection", [good], reader, True, False),
+            ("valid selection to azure-cli", [good], reader, True, True),
         ]
         with TemporaryDirectory() as folder:
             (Path(folder) / "specification" / "test").mkdir(parents=True)
-            for name, providers, cfg_reader, valid in cases:
+            for name, providers, cfg_reader, valid, to_main in cases:
                 with self.subTest(name=name):
                     module_manager = SimpleNamespace(
                         get_resource_providers=lambda: providers,
@@ -86,21 +142,24 @@ class CodegenRegressionTest(TestCase):
                     )
                     discovery = SimpleNamespace(get_module_manager=lambda *args: module_manager)
                     with patch.object(Config, "SWAGGER_PATH", folder), \
+                            patch.object(Config, "CLI_PATH", folder if to_main else None), \
                             patch.object(Config, "CLI_EXTENSION_PATH", folder), \
                             patch.object(_cmds, "SwaggerSpecsManager", return_value=discovery), \
                             patch.object(_cmds, "WorkspaceManager") as workspaces, \
                             patch.object(_cmds, "AAZSpecsManager") as aaz, \
+                            patch.object(_cmds, "AzMainManager") as mains, \
                             patch.object(_cmds, "AzExtensionManager") as extensions:
                         workspaces.new.return_value.is_in_memory = True
                         workspaces.new.return_value.iter_command_tree_nodes.return_value = []
                         workspaces.new.return_value.iter_command_tree_leaves.return_value = []
                         aaz.return_value.load_resource_cfg_reader.return_value = cfg_reader
-                        manager = extensions.return_value
+                        manager = (mains if to_main else extensions).return_value
                         manager.has_module.return_value = True
                         manager.load_module.return_value = SimpleNamespace(profiles={})
                         if valid:
                             inspect.unwrap(_cmds.generate.callback)("test", "test")
                             manager.update_module.assert_called_once()
+                            (extensions if to_main else mains).assert_not_called()
                             profile = manager.update_module.call_args.args[1]["latest"]
                             self.assertEqual(profile.command_groups["test"].commands["show"].version, "v1")
                         else:
