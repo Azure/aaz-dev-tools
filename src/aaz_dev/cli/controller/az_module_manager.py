@@ -363,6 +363,10 @@ class AzMainManager(AzModuleManager):
     def get_mod_path(self, mod_name):
         return os.path.join(self.folder, self.pkg_name(mod_name))
 
+    def has_module(self, mod_name):
+        # azure-cli command modules are plain packages without their own setup.py
+        return os.path.exists(os.path.join(self.get_mod_path(mod_name), "__init__.py"))
+
     def get_aaz_path(self, mod_name):
         return os.path.join(self.get_mod_path(mod_name), 'aaz')
 

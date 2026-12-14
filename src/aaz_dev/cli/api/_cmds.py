@@ -327,8 +327,8 @@ def generate(spec, module, cli_path=None):
         if not commands_map:
             raise InvalidAPIUsage(f"Cannot generate `{spec}`: no commands were generated.")
 
-        if cli_path is not None:
-            assert Config.CLI_PATH is not None
+        # `--cli-path` is not exposed as a parameter of `generate`; its callback sets Config.CLI_PATH.
+        if Config.CLI_PATH is not None:
             manager = AzMainManager()
 
         else:  # generate ext module by default
